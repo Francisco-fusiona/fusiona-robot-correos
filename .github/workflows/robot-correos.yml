@@ -1,0 +1,104 @@
+name: Robot de correos (Prospectos)
+
+# Se lanza a mano desde el Hub (tarjeta 🤖 Correos automáticos).
+# Repo PÚBLICO a propósito: así los minutos de GitHub Actions son gratis y sin límite.
+# Nada de datos de prospectos sale en los registros; el resumen se guarda en Supabase y se ve en el Hub.
+
+on:
+  workflow_dispatch:
+    inputs:
+      por_cuenta:
+        description: "Tope por cuenta (1 a 100). Cada cuenta manda lo que diga en el Hub"
+        required: true
+        default: "100"
+      modo:
+        description: "¿Qué hace?"
+        required: false
+        type: choice
+        default: "Enviar y limpiar"
+        options:
+          - "Enviar y limpiar"
+          - "Solo limpiar"
+
+concurrency:
+  group: robot-correos
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  SUPABASE_URL: ${{ secrets.AGENDA_SUPABASE_URL }}
+  SUPABASE_KEY: ${{ secrets.AGENDA_SERVICE_KEY }}
+  GMAIL_CLIENT_ID: ${{ secrets.GMAIL_CLIENT_ID }}
+  GMAIL_CLIENT_SECRET: ${{ secrets.GMAIL_CLIENT_SECRET }}
+
+jobs:
+  preparar:
+    if: github.event.inputs.modo != 'Solo limpiar'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    outputs:
+      corrida: ${{ steps.prep.outputs.corrida }}
+      matriz: ${{ steps.prep.outputs.matriz }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Revisar cuentas y repartir prospectos
+        id: prep
+        env:
+          MODO: preparar
+          POR_CUENTA: ${{ github.event.inputs.por_cuenta }}
+          RUN_ID: ${{ github.run_id }}
+        run: python scripts/robot_correos.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: asignacion
+          path: asignacion.json
+          retention-days: 1
+
+  enviar:
+    needs: preparar
+    if: needs.preparar.outputs.matriz != '' && needs.preparar.outputs.matriz != '[]'
+    runs-on: ubuntu-latest
+    timeout-minutes: 330
+    strategy:
+      fail-fast: false
+      matrix:
+        slot: ${{ fromJSON(needs.preparar.outputs.matriz) }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/download-artifact@v4
+        with:
+          name: asignacion
+      - name: Enviar correos de la cuenta ${{ matrix.slot }}
+        env:
+          MODO: enviar
+          SLOT: ${{ matrix.slot }}
+          CORRIDA_ID: ${{ needs.preparar.outputs.corrida }}
+        run: python scripts/robot_correos.py
+
+  cerrar:
+    needs: [preparar, enviar]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Esperar rebotes de los últimos correos
+        if: needs.enviar.result != 'skipped'
+        run: sleep 300
+      - name: Limpiar bandejas y guardar resumen
+        env:
+          MODO: cerrar
+          CORRIDA_ID: ${{ needs.preparar.outputs.corrida }}
+          RUN_ID: ${{ github.run_id }}
+        run: python scripts/robot_correos.py
