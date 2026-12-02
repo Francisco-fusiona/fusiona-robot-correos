@@ -45,6 +45,21 @@ def log(*a):
     print(RE_CORREO_LOG.sub("[correo]", txt), flush=True)
 
 
+# ---------------- Red ----------------
+def abrir(req, timeout):
+    """Abre la conexión con reintentos si la red falla al conectar (no reintenta errores HTTP)."""
+    for intento in range(5):
+        try:
+            return urllib.request.urlopen(req, timeout=timeout)
+        except urllib.error.HTTPError:
+            raise
+        except (urllib.error.URLError, ConnectionError) as e:
+            if intento == 4:
+                raise
+            log(f"  ⚠ falla de red ({str(e)[:80]}), reintento en {10 * (intento + 1)} s")
+            time.sleep(10 * (intento + 1))
+
+
 # ---------------- Supabase ----------------
 def sb(method, path, body=None, prefer=None):
     h = dict(SB_HDR)
@@ -52,7 +67,7 @@ def sb(method, path, body=None, prefer=None):
         h["Prefer"] = prefer
     req = urllib.request.Request(SB_URL + path, method=method, headers=h,
                                  data=json.dumps(body).encode() if body is not None else None)
-    with urllib.request.urlopen(req, timeout=60) as r:
+    with abrir(req, 60) as r:
         txt = r.read().decode()
         return json.loads(txt) if txt else None
 
@@ -86,7 +101,7 @@ def token_acceso(refresh):
     }).encode()
     req = urllib.request.Request("https://oauth2.googleapis.com/token", data=data, method="POST")
     try:
-        with urllib.request.urlopen(req, timeout=30) as r:
+        with abrir(req, 30) as r:
             return json.loads(r.read().decode())["access_token"]
     except urllib.error.HTTPError as e:
         raise GmailError(e.code, e.read().decode(errors="ignore"))
@@ -109,7 +124,7 @@ class Gmail:
                                      headers={"Authorization": f"Bearer {self.tok}", "Content-Type": "application/json"},
                                      data=json.dumps(body).encode() if body is not None else None)
         try:
-            with urllib.request.urlopen(req, timeout=60) as r:
+            with abrir(req, 60) as r:
                 txt = r.read().decode()
                 return json.loads(txt) if txt else {}
         except urllib.error.HTTPError as e:
@@ -409,7 +424,10 @@ def enviar():
     def estado(e, extra=None):
         d = {"estado": e, "actualizado_at": ahora_iso()}
         d.update(extra or {})
-        sb("PATCH", av, d)
+        try:
+            sb("PATCH", av, d)
+        except Exception as ex:          # el avance del Hub no debe tumbar los envíos
+            log(f"  ⚠ no se pudo actualizar el avance: {str(ex)[:80]}")
 
     if not flyers or not plantillas or not refresh:
         falta = "flyers" if not flyers else ("plantillas de correo activas" if not plantillas else "permiso de la cuenta")
