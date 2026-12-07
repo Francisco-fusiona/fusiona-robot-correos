@@ -250,6 +250,15 @@ PALABRAS_BAJA = ["baja", "no me interesa", "no nos interesa", "no estoy interesa
                  "eliminar mi", "borrar mi", "borren mi", "unsubscribe", "spam", "no molest"]
 PALABRAS_AUTO = ["respuesta automatica", "automatic reply", "auto-reply", "autoreply", "out of office",
                  "fuera de la oficina", "fuera de oficina", "de vacaciones", "on vacation", "acuse de recibo"]
+# Frases típicas del CUERPO de un mensaje automático (bienvenida, acuse, cambio de cuenta)
+PALABRAS_AUTO_CUERPO = ["gracias por tu mensaje", "gracias por su mensaje", "gracias por escribirnos",
+                        "gracias por contactar", "agradecemos que haya contactado", "agradecemos que hayas contactado",
+                        "agradecemos su mensaje", "agradecemos tu mensaje", "agradecemos su correo",
+                        "hemos recibido su", "hemos recibido tu", "recibimos tu mensaje", "recibimos su mensaje",
+                        "dejara de estar disponible", "ya no esta disponible", "ya no se encuentra disponible",
+                        "envia tu mensaje a la nueva", "envie su mensaje a la nueva", "nueva direccion de correo",
+                        "este buzon no", "buzon no monitoreado", "no responda a este correo", "mensaje automatico",
+                        "correo automatico", "thank you for your message", "thank you for contacting"]
 
 
 def sin_citado(t):
@@ -274,11 +283,29 @@ def es_retraso(asunto):
     return any(p in t for p in ("delay", "retras", "demora", "temporal"))
 
 
-def es_automatica(asunto, auto_submitted):
+def es_automatica(asunto, auto_submitted, cuerpo="", hdr=None):
     if auto_submitted and auto_submitted.strip().lower() != "no":
         return True
+    hdr = hdr or {}
+    if hdr.get("x-autoreply") or hdr.get("x-autorespond") or \
+            hdr.get("precedence", "").strip().lower() in ("auto_reply", "bulk", "junk"):
+        return True
     t = sin_acentos(asunto)
-    return any(p in t for p in PALABRAS_AUTO)
+    if any(p in t for p in PALABRAS_AUTO):
+        return True
+    c = sin_citado(sin_acentos(cuerpo))
+    return any(p in c for p in PALABRAS_AUTO + PALABRAS_AUTO_CUERPO)
+
+
+def correo_nuevo(texto, de):
+    """Si un mensaje automático avisa de una dirección nueva, la devuelve."""
+    t = sin_acentos(texto)
+    if "nueva" not in t and "new address" not in t:
+        return None
+    for e in RE_EMAIL.findall(texto):
+        if e.lower() != de:
+            return e.lower()
+    return None
 
 
 RE_EMAIL = re.compile(r"[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}")
@@ -545,7 +572,8 @@ def limpiar():
         for mid in ids:
             try:
                 msg = gm.api("GET", f"/messages/{mid}", params={"format": "metadata",
-                             "metadataHeaders": ["From", "Subject", "X-Failed-Recipients", "Auto-Submitted"]})
+                             "metadataHeaders": ["From", "Subject", "X-Failed-Recipients", "Auto-Submitted",
+                                                 "X-Autoreply", "X-Autorespond", "Precedence"]})
                 hdr = {h["name"].lower(): h["value"] for h in msg.get("payload", {}).get("headers", [])}
                 de = parseaddr(hdr.get("from", ""))[1].lower()
                 asunto = hdr.get("subject", "")
@@ -567,10 +595,16 @@ def limpiar():
                                     "estrategia": "SOLO TELEFONO" if tiene_tel else "BASURA"})
                                 tot["REBOTO"] += 1
                                 tot["SOLO_TEL" if tiene_tel else "BASURA"] += 1
-                elif de and es_automatica(asunto, hdr.get("auto-submitted")):
-                    if prospectos_por_correo(de):
+                elif de and es_automatica(asunto, hdr.get("auto-submitted"), snippet, hdr):
+                    prs = prospectos_por_correo(de)
+                    if prs:
                         accion = "papelera"      # respuesta automática de un prospecto (vacaciones, acuse): no sirve
                         tot["AUTO"] += 1
+                        nuevo = correo_nuevo(snippet, de)
+                        if nuevo:                # avisa que cambió de correo: se guarda como sugerido
+                            for pr in prs:
+                                sb("PATCH", f"/rest/v1/prospectos?id=eq.{pr['id']}",
+                                   {"email_sugerido": nuevo, "email_motivo": "su respuesta automática dio un correo nuevo"})
                 elif de:
                     for pr in prospectos_por_correo(de):
                         texto = f"{asunto} {snippet}"
