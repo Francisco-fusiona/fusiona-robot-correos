@@ -240,6 +240,36 @@ def armar_correo(cuenta, destino, plantilla, flyer_path, pr):
     return m
 
 
+RESPUESTA_AUTO = """¡Hola! Muchas gracias por responder, me da mucho gusto saber de ti.
+
+En breve me comunico contigo personalmente para platicar sobre tu negocio y ver cómo te podemos acompañar desde Fusiona. Si prefieres adelantarte, aquí te atendemos al momento: https://fusionaresponde.netlify.app
+
+Te deseo mucho éxito y un excelente día.
+Cualquier duda, con toda confianza. Quedo a tus órdenes.
+
+Francisco — Fusiona
+"""
+
+
+def contestar(gm, cuenta, destino, asunto, hdr, hilo):
+    """Respuesta automática, una sola vez, en el mismo hilo y desde la misma cuenta."""
+    m = EmailMessage()
+    m["From"] = formataddr((NOMBRE_REMITENTE, cuenta))
+    m["To"] = destino
+    a = (asunto or "").strip()
+    m["Subject"] = a if a.lower().startswith(("re:", "re ")) else f"Re: {a}" if a else "Gracias por responder"
+    mid = hdr.get("message-id")
+    if mid:
+        m["In-Reply-To"] = mid
+        m["References"] = (hdr.get("references", "") + " " + mid).strip()
+    m.set_content(RESPUESTA_AUTO)
+    raw = base64.urlsafe_b64encode(m.as_bytes()).decode()
+    body = {"raw": raw}
+    if hilo:
+        body["threadId"] = hilo
+    return gm.api("POST", "/messages/send", body)
+
+
 def sin_acentos(t):
     return "".join(c for c in unicodedata.normalize("NFD", t or "") if unicodedata.category(c) != "Mn").lower()
 
@@ -340,7 +370,7 @@ def prospectos_por_correo(email):
     e = email.strip()
     vs = sorted({e, e.lower(), e.upper()})
     filtro = ",".join(f"email.eq.{q(v)}" for v in vs)
-    return sb("GET", f"/rest/v1/prospectos?select=id,email,telefono,tel_tipo,cuenta_envio,correo_estado,correo_corrida&or=({filtro})") or []
+    return sb("GET", f"/rest/v1/prospectos?select=id,email,telefono,tel_tipo,cuenta_envio,correo_estado,correo_corrida,correo_contestado_at&or=({filtro})") or []
 
 
 # ---------------- PREPARAR ----------------
@@ -534,8 +564,9 @@ def enviar():
 # ---------------- LIMPIAR ----------------
 def limpiar():
     tks = tokens()
-    tot = {"REBOTO": 0, "BAJA": 0, "RESPONDIO": 0, "SOLO_TEL": 0, "BASURA": 0, "RETRASO": 0, "AUTO": 0, "BORRADOS": 0}
+    tot = {"REBOTO": 0, "BAJA": 0, "RESPONDIO": 0, "SOLO_TEL": 0, "BASURA": 0, "RETRASO": 0, "AUTO": 0, "BORRADOS": 0, "CONTESTADOS": 0}
     respuestas, avisos = [], []
+    contestados = {}
     for s, t in tks.items():
         try:
             gm = Gmail(t)
@@ -573,7 +604,8 @@ def limpiar():
             try:
                 msg = gm.api("GET", f"/messages/{mid}", params={"format": "metadata",
                              "metadataHeaders": ["From", "Subject", "X-Failed-Recipients", "Auto-Submitted",
-                                                 "X-Autoreply", "X-Autorespond", "Precedence"]})
+                                                 "X-Autoreply", "X-Autorespond", "Precedence",
+                                                 "Message-ID", "References"]})
                 hdr = {h["name"].lower(): h["value"] for h in msg.get("payload", {}).get("headers", [])}
                 de = parseaddr(hdr.get("from", ""))[1].lower()
                 asunto = hdr.get("subject", "")
@@ -618,6 +650,15 @@ def limpiar():
                         tot[tipo] += 1
                         if tipo == "RESPONDIO":
                             respuestas.append(f"- **{de}** (a {cuenta}): {snippet[:160]}")
+                            if not pr.get("correo_contestado_at") and not contestados.get(de):
+                                try:
+                                    contestar(gm, cuenta, de, asunto, hdr, msg.get("threadId"))
+                                    contestados[de] = True
+                                    sb("PATCH", f"/rest/v1/prospectos?id=eq.{pr['id']}",
+                                       {"correo_contestado_at": ahora_iso()})
+                                    tot["CONTESTADOS"] += 1
+                                except Exception as ex:
+                                    log(f"  no se pudo mandar la respuesta automática: {str(ex)[:120]}")
                 if accion == "papelera":
                     gm.api("POST", f"/messages/{mid}/modify", {"addLabelIds": [lab]})
                     gm.api("POST", f"/messages/{mid}/trash")
@@ -661,7 +702,7 @@ def cerrar():
             avisos.append(a)
     partes += ["", f"**Limpieza de bandejas:** ❌ REBOTÓ {tot['REBOTO']} (📞 {tot['SOLO_TEL']} quedan para teléfono · "
                    f"🗑 {tot['BASURA']} sin teléfono, marcados BASURA) · 🚫 NO QUIERE CORREOS {tot['BAJA']} · "
-                   f"💬 RESPONDIÓ {tot['RESPONDIO']} (con ⭐ en tu bandeja)",
+                   f"💬 RESPONDIÓ {tot['RESPONDIO']} (con ⭐ en tu bandeja) · ✉ CONTESTADOS EN AUTOMÁTICO {tot['CONTESTADOS']}",
                f"🧹 Se mandaron a la papelera {tot['BORRADOS']} correos que no sirven "
                f"(avisos de rebote, retrasos, bajas y respuestas automáticas). Gmail los borra solo a los 30 días."]
     if respuestas:
