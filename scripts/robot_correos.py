@@ -270,6 +270,32 @@ def contestar(gm, cuenta, destino, asunto, hdr, hilo):
     return gm.api("POST", "/messages/send", body)
 
 
+# Dominios mal escritos que vienen así del directorio (rebotan seguro): se corrigen antes de enviar
+DOMINIOS_MAL = {
+    "gmsil.com": "gmail.com", "gmil.com": "gmail.com", "gimail.com": "gmail.com", "gimeil.com": "gmail.com",
+    "gmeil.com": "gmail.com", "gml.com": "gmail.com", "gmqil.com": "gmail.com", "gaimail.com": "gmail.com",
+    "gilmail.com": "gmail.com", "glmail.com": "gmail.com", "gmamil.com": "gmail.com", "guimeil.com": "gmail.com",
+    "gmail.mx": "gmail.com", "gmai.com": "gmail.com", "gmial.com": "gmail.com", "gamil.com": "gmail.com",
+    "gmail.co": "gmail.com", "gmail.con": "gmail.com", "gmail.cm": "gmail.com", "gmaill.com": "gmail.com",
+    "iclod.com": "icloud.com", "iclou.com": "icloud.com", "icloob.com": "icloud.com", "icoud.com": "icloud.com",
+    "hotmailo.com": "hotmail.com", "hotmial.com": "hotmail.com", "hotmai.com": "hotmail.com", "hotmal.com": "hotmail.com",
+    "hotmail.con": "hotmail.com", "homail.com": "hotmail.com", "homail.es": "hotmail.es",
+    "yahho.com.mx": "yahoo.com.mx", "yahoo.c0m.mx": "yahoo.com.mx", "yahoo.mx": "yahoo.com.mx", "yahu.mx": "yahoo.com.mx",
+    "yaho.com": "yahoo.com", "yahoo.con": "yahoo.com",
+    "outlok.com": "outlook.com", "outllok.com": "outlook.com", "prodygy.net.com.mx": "prodigy.net.mx",
+}
+
+
+def corregir_correo(email):
+    """Devuelve el correo con el dominio corregido, o None si no había nada que corregir."""
+    e = (email or "").strip()
+    if "@" not in e:
+        return None
+    usuario, dominio = e.rsplit("@", 1)
+    bien = DOMINIOS_MAL.get(dominio.lower())
+    return f"{usuario.lower()}@{bien}" if bien else None
+
+
 def sin_acentos(t):
     return "".join(c for c in unicodedata.normalize("NFD", t or "") if unicodedata.category(c) != "Mn").lower()
 
@@ -401,6 +427,13 @@ def preparar():
             continue
         limite = int(cfg.get("limite_diario") or 50)
         ya = sb("GET", f"/rest/v1/prospectos?select=id&cuenta_envio=eq.{q(correo)}&correo_enviado_at=gte.{q(desde_hoy)}") or []
+        # Cuidar la cuenta: si en 7 días rebotó más de 15%, hoy manda 20% menos de su número
+        st = (sb("GET", f"/rest/v1/robot_correos_stats?select=enviados_7d,rebotes_7d&cuenta=eq.{q(correo)}") or [{}])[0]
+        env7, reb7 = int(st.get("enviados_7d") or 0), int(st.get("rebotes_7d") or 0)
+        if env7 >= 50 and reb7 / env7 > 0.15:
+            nuevo_lim = max(10, int(limite * 0.8))
+            avisos.append(f"🛡 {correo}: rebotó {round(100 * reb7 / env7)}% en 7 días; hoy manda {nuevo_lim} en vez de {limite} para cuidar la cuenta.")
+            limite = nuevo_lim
         meta = max(0, min(por_cuenta, limite - len(ya)))
         if meta == 0:
             if limite == 0:
@@ -508,6 +541,12 @@ def enviar():
             log(f"  {n}: ya no está en Nuevo, se salta")
             continue
         pr = filas[0]
+        nuevo = corregir_correo(pr["email"])
+        if nuevo:
+            sb("PATCH", f"/rest/v1/prospectos?id=eq.{pid}",
+               {"email": nuevo, "email_motivo": f"dominio corregido por el robot (antes: {pr['email'].rsplit('@', 1)[1].lower()})"})
+            log(f"  {n}: dominio mal escrito, se corrigió antes de enviar")
+            pr["email"] = nuevo
         otros = [o for o in prospectos_por_correo(pr["email"]) if o["id"] != pid]
         if any(o.get("correo_estado") or o.get("cuenta_envio") for o in otros):
             sb("PATCH", f"/rest/v1/prospectos?id=eq.{pid}", {"correo_estado": "DUPLICADO"})

@@ -1,10 +1,15 @@
 name: Robot de correos (Prospectos)
 
-# Se lanza a mano desde el Hub (tarjeta 🤖 Correos automáticos).
+# Los ENVÍOS se lanzan a mano desde el Hub (tarjeta 🤖 Correos automáticos).
+# La LIMPIEZA de bandejas además corre sola 2 veces al día (no manda nada), para que los rebotes
+# que Gmail avisa días después no se queden en la bandeja.
 # Repo PÚBLICO a propósito: así los minutos de GitHub Actions son gratis y sin límite.
 # Nada de datos de prospectos sale en los registros; el resumen se guarda en Supabase y se ve en el Hub.
 
 on:
+  schedule:
+    - cron: "17 13 * * *"   # 7:17 am Monterrey
+    - cron: "17 2 * * *"    # 8:17 pm Monterrey
   workflow_dispatch:
     inputs:
       por_cuenta:
@@ -35,7 +40,7 @@ env:
 
 jobs:
   preparar:
-    if: github.event.inputs.modo != 'Solo limpiar'
+    if: github.event_name == 'workflow_dispatch' && github.event.inputs.modo != 'Solo limpiar'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     outputs:
