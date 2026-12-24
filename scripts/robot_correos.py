@@ -21,7 +21,8 @@ GMAIL_TOKEN_1..GMAIL_TOKEN_6 (refresh tokens), POR_CUENTA, SLOT, CORRIDA_ID, RUN
 import base64, glob, json, os, random, re, sys, time, unicodedata, urllib.error, urllib.parse, urllib.request
 from datetime import datetime, timedelta, timezone
 from email.message import EmailMessage
-from email.utils import formataddr, parseaddr
+from email.utils import formataddr, make_msgid, parseaddr
+import html
 
 MAX_SLOTS = 6
 NOMBRE_REMITENTE = "Francisco Carreño | Fusiona"
@@ -230,13 +231,28 @@ def armar_correo(cuenta, destino, plantilla, flyer_path, pr):
     m["From"] = formataddr((NOMBRE_REMITENTE, cuenta))
     m["To"] = destino
     m["Subject"] = rellenar(plantilla["asunto"] or "", pr)
-    cuerpo = rellenar(plantilla["cuerpo"] or "", pr).rstrip() + "\n\n" + LINEA_BAJA + "\n"
-    m.set_content(cuerpo)
+    texto = rellenar(plantilla["cuerpo"] or "", pr).rstrip()
+    # Versión de solo texto (para correos que no muestran imágenes)
+    m.set_content(texto + "\n\n" + LINEA_BAJA + "\n")
+    # Versión normal: el texto y, abajo, el flyer DENTRO del mensaje (no como adjunto)
     with open(flyer_path, "rb") as f:
         datos = f.read()
     ext = os.path.splitext(flyer_path)[1].lower().lstrip(".")
     sub = "png" if ext == "png" else "jpeg"
-    m.add_attachment(datos, maintype="image", subtype=sub, filename=f"Fusiona.{'png' if sub == 'png' else 'jpg'}")
+    cid = make_msgid(domain="fusiona.mx")
+    parrafos = "".join(
+        f'<p style="margin:0 0 12px 0;">{html.escape(p).replace(chr(10), "<br>")}</p>'
+        for p in re.split(r"\n\s*\n", texto) if p.strip())
+    cuerpo_html = (
+        '<div style="font-family:Arial,Helvetica,sans-serif;font-size:15px;line-height:1.5;color:#1f2933;max-width:600px;">'
+        f'{parrafos}'
+        f'<p style="margin:16px 0;"><img src="cid:{cid[1:-1]}" alt="Fusiona" width="560" '
+        'style="display:block;width:100%;max-width:560px;height:auto;border:0;border-radius:8px;"></p>'
+        f'<p style="margin:16px 0 0 0;font-size:12px;color:#6b7280;">{html.escape(LINEA_BAJA)}</p>'
+        '</div>')
+    m.add_alternative(cuerpo_html, subtype="html")
+    m.get_payload()[1].add_related(datos, maintype="image", subtype=sub, cid=cid, disposition="inline",
+                                   filename=f"Fusiona.{'png' if sub == 'png' else 'jpg'}")
     return m
 
 
