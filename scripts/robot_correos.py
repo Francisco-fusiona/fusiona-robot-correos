@@ -443,14 +443,6 @@ def preparar():
             continue
         limite = int(cfg.get("limite_diario") or 50)
         ya = sb("GET", f"/rest/v1/prospectos?select=id&cuenta_envio=eq.{q(correo)}&correo_enviado_at=gte.{q(desde_hoy)}") or []
-        # Cuidar la cuenta: ya en 100 al día, si en 7 días rebotó más de 15%, hoy manda 20% menos.
-        # Mientras la cuenta va subiendo (menos de 100) se respeta el número que diga el Hub.
-        st = (sb("GET", f"/rest/v1/robot_correos_stats?select=enviados_7d,rebotes_7d&cuenta=eq.{q(correo)}") or [{}])[0]
-        env7, reb7 = int(st.get("enviados_7d") or 0), int(st.get("rebotes_7d") or 0)
-        if limite >= 100 and env7 >= 50 and reb7 / env7 > 0.15:
-            nuevo_lim = max(10, int(limite * 0.8))
-            avisos.append(f"🛡 {correo}: rebotó {round(100 * reb7 / env7)}% en 7 días; hoy manda {nuevo_lim} en vez de {limite} para cuidar la cuenta.")
-            limite = nuevo_lim
         meta = max(0, min(por_cuenta, limite - len(ya)))
         if meta == 0:
             if limite == 0:
