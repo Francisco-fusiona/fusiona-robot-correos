@@ -763,6 +763,10 @@ def cerrar():
     try:
         if cid:
             sb("PATCH", f"/rest/v1/robot_correos_corridas?id=eq.{cid}", {"resumen": resumen})
+        elif not any(tot.get(k) for k in ("REBOTO", "BAJA", "RESPONDIO", "BORRADOS", "CONTESTADOS")):
+            # Limpieza sola que no encontró nada: no se guarda, para que en el Hub
+            # siga viéndose el resumen de la última vuelta de envíos.
+            log("Limpieza sin novedades: no se guarda resumen.")
         else:
             sb("POST", "/rest/v1/robot_correos_corridas",
                {"estado": "LIMPIEZA", "fin": ahora_iso(), "resumen": resumen, "github_run_id": os.environ.get("RUN_ID")},
